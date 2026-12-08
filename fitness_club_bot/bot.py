@@ -328,6 +328,41 @@ async def unban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(result)
 
 
+async def review_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if len(context.args) < 2 or not context.args[0].isdigit():
+        await update.message.reply_text("Формат: /review <booking_id> <оценка 1..5> [комментарий]")
+        return
+
+    try:
+        rating = int(context.args[1])
+    except ValueError:
+        await update.message.reply_text("Оценка должна быть целым числом от 1 до 5.")
+        return
+
+    user = update.effective_user
+    ensure_user(user.id, user.full_name)
+    booking_id = int(context.args[0])
+    comment = " ".join(context.args[2:]) if len(context.args) > 2 else None
+    result = add_review(user.id, booking_id, rating, comment)
+    await update.message.reply_text(result)
+
+
+async def rating_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    trainer_id = int(context.args[0]) if context.args and context.args[0].isdigit() else None
+    rows = get_trainer_ratings(trainer_id)
+    if not rows:
+        await update.message.reply_text("Данные о рейтинге тренеров не найдены.")
+        return
+
+    lines = ["Рейтинг тренеров:\n"]
+    for r in rows:
+        avg_text = f"{r['avg_rating']} / 5" if r["avg_rating"] is not None else "нет оценок"
+        lines.append(
+            f"ID {r['trainer_id']} | {r['trainer_name']} — {avg_text} (отзывов: {r['reviews_count']})"
+        )
+    await update.message.reply_text("\n".join(lines))
+
+
 async def add_slot_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("Недостаточно прав: команда только для администратора.")
@@ -380,6 +415,8 @@ def main() -> None:
     app.add_handler(CommandHandler("unban", unban))
     app.add_handler(CommandHandler("add_slot", add_slot_cmd))
     app.add_handler(CommandHandler("set_cap", set_cap_cmd))
+    app.add_handler(CommandHandler("review", review_cmd))
+    app.add_handler(CommandHandler("rating", rating_cmd))
     app.run_polling()
 
 
