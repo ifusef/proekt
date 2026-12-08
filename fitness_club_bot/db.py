@@ -333,6 +333,76 @@ def unban_user(telegram_id: int) -> str:
             return f"Блокировка с пользователя {telegram_id} снята."
 
 
+def add_review(
+    telegram_id: int,
+    booking_id: int,
+    rating: int,
+    comment: str | None = None,
+) -> str:
+    if rating < 1 or rating > 5:
+        return "Оценка должна быть от 1 до 5."
+
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT user_id FROM users WHERE telegram_id = %s;", (telegram_id,))
+            user = cur.fetchone()
+            if not user:
+                return "Пользователь не найден."
+
+            cur.execute(
+                """
+                SELECT b.booking_id, b.user_id, b.status, s.trainer_id
+                FROM bookings b
+                JOIN schedule_slots s ON s.slot_id = b.slot_id
+                WHERE b.booking_id = %s;
+                """,
+                (booking_id,),
+            )
+            booking = cur.fetchone()
+            if not booking:
+                return f"Запись #{booking_id} не найдена."
+            if booking["user_id"] != user["user_id"]:
+                return "Оставить отзыв можно только по своей записи."
+            if booking["status"] != "attended":
+                return "Отзыв доступен только после завершённого/посещённого занятия (статус attended)."
+
+            cur.execute("SELECT review_id FROM reviews WHERE booking_id = %s;", (booking_id,))
+            if cur.fetchone():
+                return "Отзыв по этому посещению уже оставлен."
+
+            cur.execute(
+                """
+                INSERT INTO reviews (user_id, trainer_id, booking_id, rating, comment)
+                VALUES (%s, %s, %s, %s, %s);
+                """,
+                (user["user_id"], booking["trainer_id"], booking_id, rating, comment),
+            )
+            conn.commit()
+            return f"Спасибо! Отзыв с оценкой {rating}/5 сохранён."
+
+
+def get_trainer_ratings(trainer_id: int | None = None):
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if trainer_id is not None:
+                cur.execute(
+                    """
+                    SELECT trainer_id, trainer_name, avg_rating, reviews_count
+                    FROM v_trainer_ratings
+                    WHERE trainer_id = %s;
+                    """,
+                    (trainer_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT trainer_id, trainer_name, avg_rating, reviews_count
+                    FROM v_trainer_ratings;
+                    """
+                )
+            return cur.fetchall()
+
+
 def add_slot(
     type_id: int,
     trainer_id: int,
