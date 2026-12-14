@@ -7,7 +7,7 @@ DB_CONFIG = {
     "port": 5432,
     "dbname": "fitness_club_db",
     "user": "postgres",
-    "password": "123",
+    "password": "1234",
 }
 
 
@@ -20,7 +20,7 @@ def get_tables():
         SELECT table_name
         FROM information_schema.tables
         WHERE table_schema = 'public'
-          AND table_type = 'BASE TABLE'
+        AND table_type = 'BASE TABLE'
         ORDER BY table_name;
     """
     with get_connection() as conn:
@@ -440,3 +440,44 @@ def set_cap(slot_id: int, max_participants: int) -> str:
                 return f"Слот с ID {slot_id} не найден."
             conn.commit()
             return f"Лимит участников для слота {slot_id} обновлён: {max_participants}."
+        
+
+def get_workout_types():
+    sql = """
+        SELECT type_id, name, description
+        FROM workout_types
+        ORDER BY type_id;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql)
+            return cur.fetchall()
+
+
+def get_schedule_by_type(workout_type: str):
+    sql = """
+        SELECT slot_id, workout_type, trainer_name, hall_name, start_time, booked_count, free_spots
+        FROM v_schedule_availability
+        WHERE status = 'scheduled'
+        AND free_spots > 0
+        AND workout_type = %s
+        ORDER BY start_time;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (workout_type,))
+            return cur.fetchall()
+
+
+def get_slot_bookings(slot_id: int):
+    sql = """
+        SELECT b.booking_id, u.full_name, u.telegram_id, b.status
+        FROM bookings b
+        JOIN users u ON u.user_id = b.user_id
+        WHERE b.slot_id = %s
+        ORDER BY b.booking_id;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (slot_id,))
+            return cur.fetchall()
