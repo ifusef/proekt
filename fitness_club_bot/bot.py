@@ -27,7 +27,7 @@ from db import (
     unban_user,
 )
 
-BOT_TOKEN = "9290566740:AAFJ-crkhaYGrsJ6wWveNJrg9qVd4GHUQVc"
+BOT_TOKEN = ""
 
 MAIN_MENU = ReplyKeyboardMarkup(
     [
