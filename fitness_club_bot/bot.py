@@ -4,6 +4,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    ConversationHandler,
     MessageHandler,
     filters,
 )
@@ -25,6 +26,8 @@ from db import (
     mark_attended,
     set_cap,
     unban_user,
+    get_admin_ids,
+    get_user_profile,
 )
 
 BOT_TOKEN = ""
@@ -33,9 +36,12 @@ MAIN_MENU = ReplyKeyboardMarkup(
     [
         ["📅 Расписание", "🏋️ Направления"],
         ["⭐ Рейтинг", "ℹ️ Команды"],
+        ["✉️ Связь с админом", "ℹ️ Команды"],
     ],
     resize_keyboard=True,
 )
+
+BOOK_SLOT, BOOK_CONFIRM, CANCEL_SLOT, CANCEL_CONFIRM = range(4)
 
 
 def format_slots(slots: list[dict], title: str = "Расписание тренировок:") -> str:
@@ -59,7 +65,9 @@ async def send_help_text(update: Update) -> None:
         "/schedule — доступные тренировки\n"
         "/directions — выбор направления кнопками\n"
         "/book <slot_id> — записаться на тренировку\n"
+        "/book_fsm — пошаговая запись на тренировку\n"
         "/cancel <slot_id> — отменить запись\n"
+        "/cancel_fsm — пошаговая отмена записи\n"
         "/review <booking_id> <оценка 1..5> [комментарий] — оставить отзыв\n"
         "/rating [trainer_id] — рейтинг тренеров\n"
         "/bookings <slot_id> — список записанных на слот (админ)\n"
@@ -127,6 +135,10 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await rating_cmd(update, context)
     elif text == "ℹ️ Команды":
         await send_help_text(update)
+    elif text == "👤 Кабинет":
+        await profile_cmd(update, context)
+    elif text == "✉️ Связь с админом":
+        await support_cmd(update, context)
 
 
 async def book(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -310,8 +322,188 @@ async def set_cap_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.message.reply_text(result)
 
 
+async def book_fsm_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    user = update.effective_user
+    ensure_user(user.id, user.full_name)
+
+    slots = get_schedule()
+    if not slots:
+        await update.message.reply_text("Свободных тренировок пока нет.")
+        return ConversationHandler.END
+
+    await update.message.reply_text(
+        format_slots(slots, "Выбери ID тренировки для записи:")
+        + "\n\nВведи ID слота (или /skip для отмены):"
+    )
+    return BOOK_SLOT
+
+
+async def book_fsm_pick_slot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.message.text or "").strip()
+    if not text.isdigit():
+        await update.message.reply_text("Нужен числовой ID тренировки. Введи число или /skip:")
+        return BOOK_SLOT
+
+    slot_id = int(text)
+    context.user_data["fsm_slot_id"] = slot_id
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Подтвердить", callback_data="fsm_book:yes"),
+            InlineKeyboardButton("❌ Отмена", callback_data="fsm_book:no"),
+        ]
+    ])
+    await update.message.reply_text(f"Записать на тренировку ID {slot_id}?", reply_markup=keyboard)
+    return BOOK_CONFIRM
+
+
+async def book_fsm_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == "fsm_book:no":
+        await query.edit_message_text("Запись отменена.")
+        return ConversationHandler.END
+
+    slot_id = context.user_data.get("fsm_slot_id")
+    user = update.effective_user
+    result = book_slot(user.id, slot_id)
+    await query.edit_message_text(result)
+    return ConversationHandler.END
+
+
+async def cancel_fsm_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    user = update.effective_user
+    ensure_user(user.id, user.full_name)
+    await update.message.reply_text("Введи ID тренировки, запись на которую хочешь отменить (или /skip):")
+    return CANCEL_SLOT
+
+
+async def cancel_fsm_pick_slot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.message.text or "").strip()
+    if not text.isdigit():
+        await update.message.reply_text("Введи числовой ID тренировки или /skip:")
+        return CANCEL_SLOT
+
+    slot_id = int(text)
+    context.user_data["fsm_cancel_slot_id"] = slot_id
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Отменить запись", callback_data="fsm_cancel:yes"),
+            InlineKeyboardButton("Назад", callback_data="fsm_cancel:no"),
+        ]
+    ])
+    await update.message.reply_text(f"Отменить запись на тренировку ID {slot_id}?", reply_markup=keyboard)
+    return CANCEL_CONFIRM
+
+
+async def cancel_fsm_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == "fsm_cancel:no":
+        await query.edit_message_text("Отмена прервана.")
+        return ConversationHandler.END
+
+    slot_id = context.user_data.get("fsm_cancel_slot_id")
+    user = update.effective_user
+    result = cancel_booking(user.id, slot_id)
+    await query.edit_message_text(result)
+    return ConversationHandler.END
+
+
+async def fsm_cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await update.message.reply_text("Действие отменено.", reply_markup=MAIN_MENU)
+    return ConversationHandler.END
+
+async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    ensure_user(user.id, user.full_name)
+    data = get_user_profile(user.id)
+
+    if not data:
+        await update.message.reply_text("Профиль не найден.", reply_markup=MAIN_MENU)
+        return
+
+    u = data["user"]
+    m = data["membership"]
+    bookings = data["bookings"]
+
+    lines = [f"👤 Личный кабинет: {u['full_name']} (ID: {user.id})"]
+
+    if u["is_banned"]:
+        lines.append(f"🚫 Статус: Заблокирован ({u['ban_reason'] or 'без причины'})")
+    else:
+        lines.append("✅ Статус: Активен")
+
+    if m:
+        lines.append(
+            f"\n🎟 Абонемент: {m['tariff_name']}\n"
+            f"Остаток занятий: {m['remaining_visits']}\n"
+            f"Действует до: {m['valid_until'].strftime('%d.%m.%Y')}"
+        )
+    else:
+        lines.append("\n🎟 Активного абонемента нет.")
+
+    if bookings:
+        lines.append("\n📋 Предстоящие записи:")
+        for b in bookings:
+            dt_str = b["start_time"].strftime("%d.%m %H:%M")
+            lines.append(
+                f"• Слот #{b['slot_id']} | {b['workout_type']} ({b['hall_name']}) — {dt_str}"
+            )
+    else:
+        lines.append("\n📋 Предстоящих записей нет.")
+
+    lines.append("\nНаписать админу: /support <ваш вопрос>")
+    await update.message.reply_text("\n".join(lines), reply_markup=MAIN_MENU)
+
+
+async def support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    ensure_user(user.id, user.full_name)
+
+    if not context.args:
+        await update.message.reply_text(
+            "Напишите сообщение для администратора в формате:\n/support Ваш вопрос или проблема",
+            reply_markup=MAIN_MENU,
+        )
+        return
+
+    text = " ".join(context.args)
+    admin_ids = get_admin_ids()
+    if not admin_ids:
+        await update.message.reply_text("Администраторы сейчас не найдены в системе.")
+        return
+
+    msg = f"📩 Обращение от {user.full_name} (TG ID: {user.id}):\n{text}"
+    for admin_id in admin_ids:
+        try:
+            await context.bot.send_message(chat_id=admin_id, text=msg)
+        except Exception:
+            pass
+
+    await update.message.reply_text("✅ Ваше сообщение отправлено администратору!", reply_markup=MAIN_MENU)
+
 def main() -> None:
     app = ApplicationBuilder().token(BOT_TOKEN).build()
+
+    book_conv = ConversationHandler(
+        entry_points=[CommandHandler("book_fsm", book_fsm_start)],
+        states={
+            BOOK_SLOT: [MessageHandler(filters.TEXT & ~filters.COMMAND, book_fsm_pick_slot)],
+            BOOK_CONFIRM: [CallbackQueryHandler(book_fsm_confirm, pattern=r"^fsm_book:")],
+        },
+        fallbacks=[CommandHandler("skip", fsm_cancel_cmd)],
+    )
+
+    cancel_conv = ConversationHandler(
+        entry_points=[CommandHandler("cancel_fsm", cancel_fsm_start)],
+        states={
+            CANCEL_SLOT: [MessageHandler(filters.TEXT & ~filters.COMMAND, cancel_fsm_pick_slot)],
+            CANCEL_CONFIRM: [CallbackQueryHandler(cancel_fsm_confirm, pattern=r"^fsm_cancel:")],
+        },
+        fallbacks=[CommandHandler("skip", fsm_cancel_cmd)],
+    )
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("schedule", schedule))
@@ -327,7 +519,11 @@ def main() -> None:
     app.add_handler(CommandHandler("set_cap", set_cap_cmd))
     app.add_handler(CommandHandler("review", review_cmd))
     app.add_handler(CommandHandler("rating", rating_cmd))
+    app.add_handler(CommandHandler("profile", profile_cmd))
+    app.add_handler(CommandHandler("support", support_cmd))
     app.add_handler(CallbackQueryHandler(direction_callback, pattern=r"^dir:"))
+    app.add_handler(book_conv)
+    app.add_handler(cancel_conv)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_buttons))
     app.run_polling()
 
