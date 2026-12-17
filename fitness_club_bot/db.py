@@ -481,3 +481,62 @@ def get_slot_bookings(slot_id: int):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(sql, (slot_id,))
             return cur.fetchall()
+
+
+def get_user_profile(telegram_id: int) -> dict | None:
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT user_id, full_name, role, is_banned, ban_reason
+                FROM users
+                WHERE telegram_id = %s;
+                """,
+                (telegram_id,),
+            )
+            user = cur.fetchone()
+            if not user:
+                return None
+
+            cur.execute(
+                """
+                SELECT tp.name AS tariff_name, m.remaining_visits, m.valid_until
+                FROM memberships m
+                JOIN tariff_plans tp ON tp.tariff_id = m.tariff_id
+                WHERE m.user_id = %s
+                  AND m.status = 'active'
+                  AND m.valid_until >= CURRENT_DATE
+                ORDER BY m.valid_until ASC
+                LIMIT 1;
+                """,
+                (user["user_id"],),
+            )
+            membership = cur.fetchone()
+
+            cur.execute(
+                """
+                SELECT b.booking_id, s.slot_id, wt.name AS workout_type, s.hall_name, s.start_time
+                FROM bookings b
+                JOIN schedule_slots s ON s.slot_id = b.slot_id
+                JOIN workout_types wt ON wt.type_id = s.type_id
+                WHERE b.user_id = %s
+                  AND b.status = 'booked'
+                  AND s.start_time >= CURRENT_TIMESTAMP
+                ORDER BY s.start_time ASC;
+                """,
+                (user["user_id"],),
+            )
+            bookings = cur.fetchall()
+
+            return {
+                "user": user,
+                "membership": membership,
+                "bookings": bookings,
+            }
+
+
+def get_admin_ids() -> list[int]:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT telegram_id FROM users WHERE role = 'admin';")
+            return [row[0] for row in cur.fetchall()]
