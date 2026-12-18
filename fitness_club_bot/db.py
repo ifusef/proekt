@@ -7,7 +7,7 @@ DB_CONFIG = {
     "port": 5432,
     "dbname": "fitness_club_db",
     "user": "postgres",
-    "password": "1234",
+    "password": "123",
 }
 
 
@@ -294,6 +294,62 @@ def grant_membership(telegram_id: int, tariff_name: str) -> str:
                 f"посещений: {tariff['visits_count']}, до: {created['valid_until']})."
             )
 
+def get_tariff_plans():
+    sql = """
+        SELECT tariff_id, name, visits_count, duration_days, price
+        FROM tariff_plans
+        ORDER BY tariff_id;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql)
+            return cur.fetchall()
+
+
+def buy_membership(telegram_id: int, tariff_id: int) -> str:
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT user_id, is_banned, ban_reason FROM users WHERE telegram_id = %s;",
+                (telegram_id,),
+            )
+            user = cur.fetchone()
+            if not user:
+                return "Пользователь не найден."
+            if user["is_banned"]:
+                return f"Доступ заблокирован: {user['ban_reason'] or 'без указания причины'}."
+
+            cur.execute(
+                """
+                SELECT tariff_id, name, visits_count, duration_days, price
+                FROM tariff_plans
+                WHERE tariff_id = %s;
+                """,
+                (tariff_id,),
+            )
+            tariff = cur.fetchone()
+            if not tariff:
+                return "Тариф не найден."
+
+            cur.execute(
+                """
+                INSERT INTO memberships (user_id, tariff_id, remaining_visits, valid_until, status)
+                VALUES (%s, %s, %s, CURRENT_DATE + %s, 'active')
+                RETURNING membership_id, valid_until;
+                """,
+                (
+                    user["user_id"],
+                    tariff["tariff_id"],
+                    tariff["visits_count"],
+                    tariff["duration_days"],
+                ),
+            )
+            created = cur.fetchone()
+            conn.commit()
+            return (
+                f"✅ Абонемент «{tariff['name']}» оформлен!\n"
+                f"Занятий: {tariff['visits_count']} | Действует до: {created['valid_until'].strftime('%d.%m.%Y')}"
+            )
 
 def ban_user(telegram_id: int, reason: str | None = None) -> str:
     with get_connection() as conn:
@@ -540,3 +596,13 @@ def get_admin_ids() -> list[int]:
         with conn.cursor() as cur:
             cur.execute("SELECT telegram_id FROM users WHERE role = 'admin';")
             return [row[0] for row in cur.fetchall()]
+
+def is_banned(telegram_id: int) -> tuple[bool, str | None]:
+    sql = "SELECT is_banned, ban_reason FROM users WHERE telegram_id = %s;"
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (telegram_id,))
+            row = cur.fetchone()
+            if not row:
+                return False, None
+            return bool(row["is_banned"]), row["ban_reason"]
