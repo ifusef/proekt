@@ -30,9 +30,10 @@ ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO users (telegram_id, full_name, phone, role, is_banned, ban_reason, banned_at) VALUES
     (100001, 'Иван Климов', '+77010000001', 'member', FALSE, NULL, NULL),
-    (100002, 'Админ Зала', '+77010000002', 'admin', FALSE, NULL, NULL),
+    (1312386663, 'buu', NULL, 'admin', FALSE, NULL, NULL),
     (100003, 'Нарушитель Тест', '+77010000003', 'member', TRUE, 'Частые неявки без отмены', CURRENT_TIMESTAMP)
-ON CONFLICT (telegram_id) DO NOTHING;
+ON CONFLICT (telegram_id) DO UPDATE
+SET role = EXCLUDED.role;
 
 INSERT INTO memberships (user_id, tariff_id, remaining_visits, valid_until, status)
 SELECT u.user_id, t.tariff_id, t.visits_count, CURRENT_DATE + t.duration_days, 'active'
