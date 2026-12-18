@@ -1,11 +1,17 @@
+import os
+import subprocess
+from datetime import datetime
+from db import DB_CONFIG
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.ext import (
     ApplicationBuilder,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -23,20 +29,25 @@ from db import (
     get_workout_types,
     grant_membership,
     is_admin,
+    is_banned,
     mark_attended,
     set_cap,
     unban_user,
     get_admin_ids,
     get_user_profile,
+    buy_membership,
+    get_tariff_plans,
 )
 
-BOT_TOKEN = ""
+BOT_TOKEN = "9290566740:AAFJ-crkhaYGrsJ6wWveNJrg9qVd4GHUQVc"
 
 MAIN_MENU = ReplyKeyboardMarkup(
     [
         ["📅 Расписание", "🏋️ Направления"],
+        ["🎟 Абонементы", "👤 Кабинет"],
         ["⭐ Рейтинг", "ℹ️ Команды"],
         ["✉️ Связь с админом", "ℹ️ Команды"],
+        ["💾 Бэкап БД"],
     ],
     resize_keyboard=True,
 )
@@ -139,6 +150,10 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await profile_cmd(update, context)
     elif text == "✉️ Связь с админом":
         await support_cmd(update, context)
+    elif text == "💾 Бэкап БД":
+        await backup_cmd(update, context)
+    elif text == "🎟 Абонементы":
+        await tariffs_cmd(update, context)
 
 
 async def book(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -484,8 +499,112 @@ async def support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     await update.message.reply_text("✅ Ваше сообщение отправлено администратору!", reply_markup=MAIN_MENU)
 
+
+async def backup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("Недостаточно прав: бэкап доступен только администратору.")
+        return
+
+    pg_dump_path = r"C:\Program Files\PostgreSQL\18\bin\pg_dump.exe"
+    filename = f"backup_{datetime.now().strftime('%Y-%m-%d_%H-%M')}.sql"
+
+    env = os.environ.copy()
+    env["PGPASSWORD"] = DB_CONFIG["password"]
+
+    try:
+        subprocess.run(
+            [
+                pg_dump_path,
+                "-h", DB_CONFIG["host"],
+                "-p", str(DB_CONFIG["port"]),
+                "-U", DB_CONFIG["user"],
+                "-d", DB_CONFIG["dbname"],
+                "--encoding=UTF8",
+                "--clean",
+                "--if-exists",
+                "-f", filename,
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        with open(filename, "rb") as doc:
+            await update.message.reply_document(
+                document=doc,
+                filename=filename,
+                caption="✅ Свежий бэкап базы данных готов!",
+            )
+    except Exception as e:
+        await update.message.reply_text(f"Ошибка при создании бэкапа: {e}")
+    finally:
+        if os.path.exists(filename):
+            os.remove(filename)
+
+async def block_banned_users(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user:
+        return
+
+    if update.message and update.message.text and update.message.text.startswith("/unban"):
+        return
+
+    banned, reason = is_banned(user.id)
+    if banned:
+        msg = f"🚫 Вы заблокированы. Причина: {reason or 'не указана'}."
+        if update.message:
+            await update.message.reply_text(msg)
+        elif update.callback_query:
+            await update.callback_query.answer(msg, show_alert=True)
+        raise ApplicationHandlerStop
+
+
+async def tariffs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    ensure_user(user.id, user.full_name)
+
+    plans = get_tariff_plans()
+    if not plans:
+        await update.message.reply_text("Тарифы пока не добавлены.", reply_markup=MAIN_MENU)
+        return
+
+    lines = ["🎟 Доступные абонементы:\n"]
+    keyboard = []
+    for p in plans:
+        price_str = f"{p['price']:.0f}" if float(p["price"]).is_integer() else str(p["price"])
+        lines.append(
+            f"• {p['name']} — {p['visits_count']} занятий, {p['duration_days']} дн., {price_str} тг"
+        )
+        keyboard.append([
+            InlineKeyboardButton(
+                f"{p['name']} ({price_str} тг)",
+                callback_data=f"buy_tariff:{p['tariff_id']}",
+            )
+        ])
+
+    await update.message.reply_text(
+        "\n".join(lines) + "\n\nВыбери вариант кнопкой ниже:",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+
+
+async def buy_tariff_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+
+    if not query.data or not query.data.startswith("buy_tariff:"):
+        return
+
+    tariff_id = int(query.data.split(":", 1)[1])
+    user = query.effective_user
+    ensure_user(user.id, user.full_name)
+    result = buy_membership(user.id, tariff_id)
+    await query.edit_message_text(text=result)
+
 def main() -> None:
     app = ApplicationBuilder().token(BOT_TOKEN).build()
+    app.add_handler(TypeHandler(Update, block_banned_users), group=-1)
 
     book_conv = ConversationHandler(
         entry_points=[CommandHandler("book_fsm", book_fsm_start)],
@@ -521,9 +640,12 @@ def main() -> None:
     app.add_handler(CommandHandler("rating", rating_cmd))
     app.add_handler(CommandHandler("profile", profile_cmd))
     app.add_handler(CommandHandler("support", support_cmd))
+    app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CallbackQueryHandler(direction_callback, pattern=r"^dir:"))
     app.add_handler(book_conv)
     app.add_handler(cancel_conv)
+    app.add_handler(CommandHandler("tariffs", tariffs_cmd))
+    app.add_handler(CallbackQueryHandler(buy_tariff_callback, pattern=r"^buy_tariff:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_buttons))
     app.run_polling()
 
